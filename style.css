@@ -175,3 +175,13 @@
 #ob-fab { position: fixed; left: calc(100vw - 60px); top: calc(100vh - 140px - env(safe-area-inset-bottom, 0px)); top: calc(var(--ob-vh, 100vh) - 140px - env(safe-area-inset-bottom, 0px)); z-index: 99980; width: 48px; height: 48px; padding: 0;
   background: var(--bg); color: var(--fg); border: 3px double var(--line); font: 22px/1 inherit; cursor: pointer; box-shadow: 0 4px 16px #000b; border-radius: 0; }
 #ob-fab[hidden] { display: none !important; }
+
+/* инвентарь пополам: персонаж | юзер */
+.ob-split { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+.ob-half { min-width: 0; padding: 0 6px; }
+.ob-half + .ob-half { border-left: 1px solid var(--line); }
+.ob-half:first-child { padding-left: 0; } .ob-half:last-child { padding-right: 0; }
+.ob-half .ob-owner { margin: 0 0 4px; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--hi); }
+.ob-half .ob-cat { padding: 5px 4px; font-size: 11px; letter-spacing: 0; gap: 4px; }
+.ob-half .ob-cat::before { display: none; }
+.ob-half .ob-cat span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

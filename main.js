@@ -140,6 +140,14 @@ function render() {
   const inf = c ? Math.round(c.inf) : 0;
   const infSeg = Array.from({ length: 10 }, (_, i) => `<i class="${i < Math.ceil(inf / 10) ? 'on' : ''}"></i>`).join('');
   const tags = c ? flagsRu(S, c) : [];
+  // инвентарь пополам: слева персонаж (выбранный, не юзер), справа юзер
+  const usOwner = S.party.find((p) => p.isUser) || null;
+  const chOwner = (c && !c.isUser ? c : null) || S.party.find((p) => !p.isUser && !p.dead) || S.party.find((p) => !p.isUser) || null;
+  const invHalf = (o) => !o ? '' : `<div class="ob-half">
+    <div class="ob-owner">${o.isUser ? 'юзер: ' : ''}${h(o.name)}</div>
+    <button class="ob-cat" data-act="inv" data-cat="food" data-owner="${h(o.id)}"><span>Еда/вода</span> <b>${countCat(o, ['food', 'water'])}</b></button>
+    <button class="ob-cat" data-act="inv" data-cat="med" data-owner="${h(o.id)}"><span>Медикам.</span> <b>${countCat(o, ['med'])}</b></button>
+    <button class="ob-cat" data-act="inv" data-cat="weapon" data-owner="${h(o.id)}"><span>Оружие</span> <b>${countCat(o, ['weapon'])}</b></button></div>`;
   const chars = S.party.map((p) => {
     const hp = Math.round(p.hp);
     return `<button class="ob-char ${p.id === ui.sel ? 'sel' : ''} ${p.dead ? 'dead' : ''}" data-act="sel" data-id="${h(p.id)}" title="Выбрать">
@@ -151,10 +159,7 @@ function render() {
     <div class="ob-col">
       <div class="ob-frame"><div class="ob-in">
         <h4 class="ob-h">Инвентарь</h4>
-        <button class="ob-cat" data-act="inv" data-cat="food">Еда / вода <b>${countCat(c, ['food', 'water'])}</b></button>
-        <button class="ob-cat" data-act="inv" data-cat="med">Медикаменты <b>${countCat(c, ['med'])}</b></button>
-        <button class="ob-cat" data-act="inv" data-cat="weapon">Оружие <b>${countCat(c, ['weapon'])}</b></button>
-        <div class="ob-owner">${c ? 'у: ' + h(c.name) : ''}</div>
+        <div class="ob-split">${invHalf(chOwner)}${invHalf(usOwner)}</div>
       </div></div>
       <div class="ob-frame"><div class="ob-in">
         <div class="ob-row"><span>Шум</span><div class="ob-seg">${seg}</div><em>${n}/5</em></div>
@@ -292,7 +297,7 @@ function onClick(e) {
     case 'start': startStore(false); break;
     case 'startfull': startStore(true); break;
     case 'sel': ui.sel = el.dataset.id; render(); break;
-    case 'inv': ui.modal = { type: 'inv', cat: el.dataset.cat === 'food' || el.dataset.cat === 'med' || el.dataset.cat === 'weapon' ? el.dataset.cat : 'all', owner: ui.sel }; renderModal(); break;
+    case 'inv': ui.modal = { type: 'inv', cat: el.dataset.cat === 'food' || el.dataset.cat === 'med' || el.dataset.cat === 'weapon' ? el.dataset.cat : 'all', owner: el.dataset.owner || ui.sel }; renderModal(); break;
     case 'char': ui.modal = { type: 'char', id: ui.sel }; renderModal(); break;
     case 'rules': ui.modal = { type: 'rules' }; renderModal(); break;
     case 'settings': ui.modal = { type: 'settings' }; renderModal(); break;
@@ -397,11 +402,8 @@ function buildWand() {
   if (!menu || $('#ob_wand_open')) return !!menu;
   menu.insertAdjacentHTML('beforeend', `
     <div id="ob_wand_open" class="list-group-item flex-container flexGap5 interactable" tabindex="0" title="Показать / скрыть панель Outbreak">
-      <div class="fa-solid fa-biohazard extensionsMenuExtensionButton"></div><span>Outbreak: панель</span></div>
-    <div id="ob_wand_toggle" class="list-group-item flex-container flexGap5 interactable" tabindex="0" title="Включить / выключить расширение целиком">
-      <div class="fa-solid fa-toggle-on extensionsMenuExtensionButton" id="ob_wand_toggle_icon"></div><span id="ob_wand_toggle_label">Outbreak: выключить</span></div>`);
+      <div class="fa-solid fa-biohazard extensionsMenuExtensionButton"></div><span>Outbreak: панель</span></div>`);
   $('#ob_wand_open').addEventListener('click', () => togglePanel());
-  $('#ob_wand_toggle').addEventListener('click', () => setEnabled(!G().enabled));
   return true;
 }
 function buildDrawer() {
@@ -442,9 +444,6 @@ function buildDrawer() {
 }
 function syncControls() {
   const on = G().enabled;
-  const ic = $('#ob_wand_toggle_icon'), lb = $('#ob_wand_toggle_label');
-  if (ic) ic.className = `fa-solid ${on ? 'fa-toggle-on' : 'fa-toggle-off'} extensionsMenuExtensionButton`;
-  if (lb) lb.textContent = on ? 'Outbreak: выключить' : 'Outbreak: включить';
   const cb = $('#ob_set_enabled'); if (cb) cb.checked = on;
 }
 
