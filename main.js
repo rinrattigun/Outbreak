@@ -3,7 +3,7 @@ import { DIFF, DIFF_TEXT, STAGE_RU, INF_RU, PART_RU, QUICK_ITEMS, DEFAULT_TIME_R
   newStore, replay, buildInject, parseTime, survival, flagsRu, infStage, canAmputate, ampChance, fmtTime, countCat } from './engine.js';
 
 const MOD = 'outbreak';
-const VERSION = '0.2.1';
+const VERSION = '0.3.1';
 const DEFAULTS = { theme: 'phosphor', enabled: true, suggest: true, panelOpen: false, depth: 1, timeRe: '', dayRe: '', swipeReroll: false, bigJumpH: 12, pos: null };
 const RULES_LIMIT = 1200; // символов (~300 токенов)
 const ctx = () => SillyTavern.getContext();
@@ -55,7 +55,7 @@ function startStore(full) {
   const c = ctx();
   const party = currentParty();
   if (!party.length) { toast('Сначала откройте чат с персонажем.', 'warning'); return; }
-  c.chatMetadata[MOD] = newStore(party, full ? 0 : c.chat.length, 'middle');
+  c.chatMetadata[MOD] = newStore(party, 0, 'middle');
   c.chatMetadata[MOD].userSynced = true;
   saveStore(); refresh();
 }
@@ -78,10 +78,15 @@ function refresh(upto) {
   syncControls(); applyTheme(); applyLayout();
   if (!g.enabled) { clearInject(); S = null; showPanel(false); renderToasts(); return; }
   showPanel(g.panelOpen);
-  const st = store();
+  let st = store();
+  if (!st && ctx().chatMetadata && ctx().chat?.length && currentParty().length) {
+    st = ctx().chatMetadata[MOD] = newStore(currentParty(), 0, 'middle');
+    st.userSynced = true; saveStore();
+  }
   if (!st) { S = null; clearInject(); render(); renderToasts(); return; }
   try {
     ensureUser(st);
+    if (st.startAt) { st.startAt = 0; saveStore(); }
     S = replay(ctx().chat, st, { ...opts(), upto });
     if (!S.party.find((c) => c.id === ui.sel)) ui.sel = (S.party.find((c) => !c.dead) || S.party[0] || {}).id;
     ctx().setExtensionPrompt(MOD, buildInject(S, st), 1, g.depth, false, 0);
@@ -127,8 +132,7 @@ function render() {
     const hasChat = !!ctx().chatMetadata && (ctx().characterId !== undefined || ctx().groupId);
     body.innerHTML = hasChat
       ? `<div class="ob-empty"><p>В этом чате Outbreak ещё не запущен — он ничего не считает и не добавляет в промпт.</p>
-         <button class="ob-btn ob-primary" data-act="start">Начать с этого места</button>
-         <button class="ob-btn" data-act="startfull">Учесть всю историю чата</button></div>`
+         <button class="ob-btn ob-primary" data-act="startfull">Начать — учесть всю историю чата</button></div>`
       : `<div class="ob-empty"><p>Откройте чат, чтобы начать.</p></div>`;
     renderModal(); return;
   }
@@ -224,13 +228,14 @@ function invHtml(M, close) {
 }
 function charHtml(M, close) {
   const c = S.party.find((x) => x.id === (M.id || ui.sel)); if (!c) return `<div class="ob-mh"><h3>Персонаж</h3>${close}</div>`;
-  const wounds = c.wounds.map((w) => `<div class="ob-item"><div>${h(({ bite: 'Укус', scratch: 'Царапина', cut: 'Порез', gunshot: 'Огнестрел', fracture: 'Перелом', amputation: 'Ампутация' })[w.type] || w.type)}${w.part ? ' · ' + h(PART_RU[w.part] || w.part) : ''}</div><div class="ob-muted">${w.bleeding ? 'кровоточит' : w.treated ? 'обработана' : ''}</div></div>`).join('') || '<p class="ob-muted">Ран нет.</p>';
+  const wounds = c.wounds.map((w) => `<div class="ob-item"><div>${h(({ injury: 'Ранение', bite: 'Укус', scratch: 'Царапина', cut: 'Порез', gunshot: 'Огнестрел', fracture: 'Перелом', amputation: 'Ампутация' })[w.type] || w.type)}${w.part ? ' · ' + h(PART_RU[w.part] || w.part) : ''}</div><div class="ob-muted">${w.bleeding ? 'кровоточит' : w.treated ? 'обработана' : ''}</div></div>`).join('') || '<p class="ob-muted">Ран нет.</p>';
   const amp = canAmputate(c);
   return `<div class="ob-mh"><h3>${h(c.name)}</h3>${close}</div>
   <div class="ob-form"><label>HP <input id="ob-hp" type="number" min="0" max="100" value="${Math.round(c.hp)}"></label>
   <label>Заражение % <input id="ob-inf" type="number" min="0" max="100" value="${Math.round(c.inf)}"></label>
   <button class="ob-sm" data-act="applyvals" data-id="${h(c.id)}">Задать</button></div>
   <p class="ob-muted">${h(flagsRu(S, c).join(' · ') || 'без отклонений')}${c.infStopped ? ' · инфекция остановлена' : ''}</p>
+  ${c.down ? `<p class="ob-muted">Последний шанс: ${Math.max(0,c.down.minutes-(S.time.abs!=null&&c.down.at!=null?S.time.abs-c.down.at:0))} игровых мин. Нужна помощь другого персонажа.</p>` : ''}
   <div class="ob-sec">Раны</div>${wounds}
   <div class="ob-sec">Действия</div>
   <div class="ob-form">

@@ -107,6 +107,8 @@ const ITEM_DEFS = [
   ['pistol', 'Пистолет', 'weapon', 'пистолет\\p{L}*|револьвер\\p{L}*|pistol|handgun|revolver|glock', 1],
   ['shotgun', 'Дробовик', 'weapon', 'дробовик\\p{L}*|ружь\\p{L}*|ружьё|shotgun', 1],
   ['rifle', 'Винтовка', 'weapon', 'винтовк\\p{L}*|автомат(?:а|у|ом|ы)?|карабин\\p{L}*|rifle|carbine', 1],
+  ['crossbow', 'Арбалет', 'weapon', 'арбалет\\p{L}*|crossbows?', 1],
+  ['bolt', 'Арбалетные болты', 'weapon', 'арбалетн\\p{L}* болт\\p{L}*|болт\\p{L}* для арбалета|crossbow bolts?|bolts?', 1],
   ['knife', 'Нож', 'weapon', 'нож(?:а|у|ом|и|ей|е)?|knife|knives|dagger|кинжал\\p{L}*', 1],
   ['bat', 'Бита', 'weapon', 'бит(?:а|у|ой|ы)|(?:baseball )?bats?|дубин\\p{L}*', 1],
   ['axe', 'Топор', 'weapon', 'топор\\p{L}*|axe|hatchet', 1],
@@ -193,7 +195,7 @@ const COND = {
   wake: /очнул\p{L}*|прихо(?:дит|дил\p{L}*) в себя|пришёл в себя|пришел в себя|пришла в себя|came to|woke up|wakes up|comes to|regained consciousness/iu,
 };
 const COND_RU = { faint: 'обморок', weak: 'слабость' };
-const WOUND_RU = { bite: 'укус', gunshot: 'огнестрел', fracture: 'перелом', cut: 'порез', scratch: 'царапина', amputation: 'ампутация' };
+const WOUND_RU = { injury: 'ранение', bite: 'укус', gunshot: 'огнестрел', fracture: 'перелом', cut: 'порез', scratch: 'царапина', amputation: 'ампутация' };
 const PARTS = [
   ['neck', /шея|шее|шеи|шею|горл\p{L}*|neck|throat/iu],
   ['head', /голов\p{L}*|лиц\p{L}*|head|face/iu],
@@ -231,7 +233,7 @@ export function detectEvents(t) {
 // ───────────────────────── персонажи / инвентарь ─────────────────────────
 function mkChar(def, n) {
   return { id: 'c' + hash(def.name + '#' + n).toString(36), name: def.name, isUser: !!def.isUser,
-    hp: 100, inf: 0, infLimb: null, infStopped: false, dead: false, cause: '', inv: [], wounds: [], lost: [],
+    hp: 100, down: null, rescues: 0, delayed: [], inf: 0, infLimb: null, infStopped: false, dead: false, cause: '', inv: [], wounds: [], lost: [],
     lastAte: null, lastDrank: null, antiUntil: 0, antibUntil: 0, painUntil: 0, hungry: false, thirsty: false,
     faint: false, faintAt: null, weak: false, weakAt: null };
 }
@@ -261,7 +263,7 @@ function namedWithYou(S, s) {
   return n;
 }
 function actorOf(S, msg, s, isUser) {
-  if (isUser) return S.party.find((c) => c.isUser && !c.dead) || null;
+  if (isUser) return namedIn(S,s).find(c=>!c.dead) || S.party.find((c) => c.isUser && !c.dead) || null;
   const named = namedIn(S, s).filter((c) => !c.dead);
   if (named.length) return named[0];
   const sp = S.party.find((c) => !c.isUser && !c.dead && c.name.toLowerCase() === String(msg.name || '').toLowerCase());
@@ -294,8 +296,13 @@ function applyCond(S, c, k) {
   S.events.push(`${c.name}: ${COND_RU[k]} (−${dmg} HP)`);
   if (c.hp <= 0) kill(S, c, COND_RU[k]);
 }
-function kill(S, c, cause) {
+function kill(S, c, cause, terminal = false) {
   if (c.dead) return;
+  if (!terminal && c.inf < 100 && cause !== 'вручную') {
+    if (!c.down) { c.down = { at: S.time.abs, minutes: ({low:30,middle:15,hard:5})[S.diff], cause }; c.hp = 0; c.faint = true; S.events.push(`${c.name}: последний шанс`); }
+    return;
+  }
+  c.down = null;
   c.dead = true; c.hp = 0; c.cause = cause;
   S.events.push(`${c.name}: смерть (${cause})`);
 }
@@ -306,7 +313,7 @@ function locObj(S) {
 
 function useItem(S, c, k) {
   const it = c.inv.find((x) => keyOf(x) === k);
-  if (!it || it.qty <= 0) return false;
+  if (!it || it.qty <= 0 || c.down) return false;
   const now = S.time.abs;
   if (it.cat === 'food') { c.weak = false; if (now != null) c.lastAte = now; }
   else if (it.cat === 'water') { if (now != null) c.lastDrank = now; }
@@ -329,7 +336,7 @@ export function newStore(partyDefs, startAt = 0, diff = 'middle') {
 function initState(store) {
   const P = DIFF[store.diff] || DIFF.middle;
   return { diff: P.id, P, time: { abs: null, hasDay: false }, noise: 0, activity: 0, stage: 0, quiet: 0,
-    attack: false, escaped: false, searchDanger: false, searchNote: '',
+    attack: false, escaped: false, searchDanger: false, searchNote: '', outcome: '', effect: '',
     party: (store.party || []).map((d, i) => mkChar(d, i)), loc: { name: '' }, locs: {},
     pending: [], events: [], timeNote: '', seq: store.party ? store.party.length : 0,
     turn: { types: new Set(), done: new Set(), shots: {}, userNoise: 0, searched: false } };
@@ -341,13 +348,15 @@ const R = (store, label, key) => rnd(hash(`${store.seed}|${label}|${key}`));
 function findChar(S, id) { return S.party.find((c) => c.id === id); }
 function advanceTo(S, abs, store) {
   const prev = S.time.abs;
-  if (prev == null) { S.time.abs = abs; initTimers(S); return; }
+  if (prev == null) { S.time.abs = abs; initTimers(S); for(const c of S.party)if(c.down&&c.down.at==null)c.down.at=abs; return; }
   if (abs <= prev) return;
   const dtMin = abs - prev, hours = dtMin / 60, P = S.P;
   S.time.abs = abs;
   for (const c of S.party) {
     if (c.dead) continue;
-    if (c.faint && c.faintAt != null && abs - c.faintAt >= 120) c.faint = false;   // обморок проходит за ~2 ч
+    if (c.down) { if (c.down.at == null) c.down.at = prev; if (abs - c.down.at >= c.down.minutes) { kill(S,c,c.down.cause,true); continue; } }
+    delayedTick(S,c,store,'time',String(abs));
+    if (!c.down && c.faint && c.faintAt != null && abs - c.faintAt >= 120) c.faint = false;   // обморок проходит за ~2 ч
     if (c.weak && c.weakAt != null && abs - c.weakAt >= 360) c.weak = false;      // слабость — за ~6 ч
     if (c.lastAte == null) c.lastAte = prev;
     if (c.lastDrank == null) c.lastDrank = prev;
@@ -368,7 +377,7 @@ function advanceTo(S, abs, store) {
       c.hp -= [0, 0, 0, 0.5, 1.5, 3][st] * hours;
     }
     c.hp = Math.max(0, c.hp);
-    if (c.inf >= 100) kill(S, c, 'заражение — обращение');
+    if (c.inf >= 100) kill(S, c, 'заражение — обращение', true);
     else if (c.hp <= 0) {
       const bleeding = c.wounds.some((w) => w.bleeding);
       kill(S, c, bleeding ? 'кровопотеря' : c.inf > 40 ? 'заражение' : c.hungry || c.thirsty ? 'истощение' : 'травмы');
@@ -399,10 +408,10 @@ function applyOp(S, op, store) {
     case 'use': if (c && !c.dead) useItem(S, c, op.key); break;
     case 'transfer': { const a = op.from === 'loc' ? locObj(S) : findChar(S, op.from), b = op.to === 'loc' ? locObj(S) : findChar(S, op.to);
       if (a && b) { const it = a.inv.find((x) => keyOf(x) === op.key); if (it) { const def = { name: it.name, en: it.en, cat: it.cat }; const n = takeItem(a, op.key, op.qty || 1); if (n) addItem(b, def, n); } } break; }
-    case 'hp': if (c) { c.hp = clamp(op.v, 0, 100); if (c.hp > 0) { c.dead = false; c.cause = ''; } else kill(S, c, 'вручную'); } break;
+    case 'hp': if (c) { c.hp = clamp(op.v, 0, 100); if (c.hp > 0) { c.down = null; c.dead = false; c.cause = ''; } else kill(S, c, 'вручную'); } break;
     case 'inf': if (c) { c.inf = clamp(op.v, 0, 100); c.infStopped = false; } break;
     case 'cond': if (c) { if (op.on) applyCond(S, c, op.k); else c[op.k] = false; } break;
-    case 'revive': if (c) { c.dead = false; c.cause = ''; c.hp = Math.max(c.hp, 30); if (c.inf >= 100) c.inf = 80; } break;
+    case 'revive': if (c) { c.down = null; c.dead = false; c.cause = ''; c.hp = Math.max(c.hp, 30); if (c.inf >= 100) c.inf = 80; } break;
     case 'noise': S.noise = clamp(op.v, 0, 5); break;
     case 'activity': S.activity = clamp(op.v, 0, 10); break;
     case 'stage': S.stage = clamp(op.v, 0, 3); S.quiet = 0; break;
@@ -469,7 +478,8 @@ const locBase = (n) => (/аптек|pharm|drugstore/i.test(n) ? 10 : /участ
 
 // ───────────────────────── обработка сообщений ─────────────────────────
 function propose(S, store, p) {
-  const d = store.decisions[p.id];
+  const d = (store.decisions||{})[p.id];
+  if (d === undefined && ['wound','take','find','give','cond'].includes(p.kind) && (p.cands.length===1 || p.kind==='find' || p.kind==='give' || p.kind==='cond')) { p.run(true); return; }
   if (d === undefined) { S.pending.push({ id: p.id, kind: p.kind, text: p.text, cands: (p.cands || []).map((c) => ({ id: c.id, name: c.name })), idx: p.idx }); return; }
   if (d === false) return;
   p.run(d);
@@ -478,8 +488,8 @@ function pickTarget(p, d) { return d === true ? p.cands[0] : p.cands.find((c) =>
 
 function userPhase(S, msg, narr, i, store) {
   S.turn = newTurn();
-  S.events = []; S.attack = false; S.escaped = false; S.searchDanger = false; S.searchNote = '';
-  const P = S.P, ev = detectEvents(narr), key = `${i}:${hash(msg.mes || '')}`;
+  S.outcome = ''; S.effect = ''; S.events = []; S.attack = false; S.escaped = false; S.searchDanger = false; S.searchNote = '';
+  const P = S.P, ev = detectEvents(actionText(narr)), key = `${i}:${hash(msg.mes || '')}`;
   // шум
   const loud = applyLoud(S, ev, false);
   if (loud) S.quiet = 0;
@@ -494,24 +504,19 @@ function userPhase(S, msg, narr, i, store) {
   if (S.stage > 0 && S.quiet >= need[S.stage]) { S.stage--; S.quiet = 0; S.events.push(`Зомби: ${STAGE_RU[S.stage]}`); }
   if (S.quiet > 0 && S.quiet % 2 === 0 && S.stage < 3) S.activity = Math.max(0, S.activity - (P.id === 'hard' ? 0.5 : 1));
   // поиск
-  if (ev.search) {
-    const L = locObj(S); L.searches++; S.turn.searched = true;
+  if (ev.search && /обыск|обыщ|search|loot|rummag|scaveng|ransack|припас|ресурс|шкаф|ящик/iu.test(narr)) {
+    const L = locObj(S); L.searches++; S.turn.searched = true; rollLoot(S,store,key,L);
     const pct = (locBase(S.loc.name) + S.noise * 5 + S.activity * 3) * P.riskMul / 100;
-    S.searchNote = `search #${L.searches}; ${P.scarcity}${L.searches >= 3 ? '; this place is mostly picked clean' : ''}`;
+    
     if (R(store, 'search', key) < Math.min(0.9, pct)) {
       S.searchDanger = true; S.activity = Math.min(10, S.activity + 1); S.noise = Math.min(5, S.noise + 1);
       if (S.stage < 2) { S.stage++; S.events.push(`Поиск привлёк внимание: ${STAGE_RU[S.stage]}`); }
     }
   }
-  // побег при погоне
-  let skipReact = false;
-  if (ev.flee && S.stage === 3) {
-    const legs = S.party.some((c) => !c.dead && c.lost.includes('leg'));
-    const ch = clamp(P.flee - S.activity * 0.03 - (legs ? 0.25 : 0), 0.05, 0.95);
-    if (R(store, 'flee', key) < ch) { S.stage = 2; S.activity = Math.max(0, S.activity - 1); S.escaped = true; S.quiet = 0; skipReact = true; S.events.push('Оторвались от погони'); }
-    else { S.attack = true; S.events.push('Побег не удался'); skipReact = true; }
-  }
-  if (!skipReact) react(S, store, 'u', key);
+  const actor = actorOf(S,msg,narr,true);
+  const checked = checkAction(S,store,key,actor,actionText(narr),ev);
+  if (!checked && (loud || S.stage>=2)) react(S, store, 'u', key);
+  if(actor && (ev.run || ev.flee)) delayedTick(S,actor,store,'load',key);
   S.turn.userNoise = S.noise;
   sentenceLoop(S, msg, narr, i, store, true, key);
 }
@@ -541,11 +546,13 @@ function botPhase(S, msg, raw, narr, i, store, o) {
   const lm = raw.match(LOC_RE);
   if (lm) changeLoc(S, lm[1].replace(/[*_]/g, '').trim());
   // дополнительный шум из ответа бота (то, чего не было в сообщении игрока)
-  const ev = detectEvents(narr);
+  const ev = detectEvents(actionText(narr));
+  if(ev.search && !S.turn.searched && /обыск|обыщ|search|loot|rummag|scaveng|ransack|припас|ресурс|шкаф|ящик/iu.test(narr)) { const L=locObj(S); L.searches++; S.turn.searched=true; rollLoot(S,store,rkey,L); }
   if (applyLoud(S, ev, true)) {
     S.quiet = 0;
     if (S.noise > S.turn.userNoise + 0.01) { react(S, store, 'b', rkey); S.turn.userNoise = S.noise; }
   }
+  const actor=actorOf(S,msg,narr,false); if(actor && (ev.run||ev.flee)) delayedTick(S,actor,store,'load',rkey);
   sentenceLoop(S, msg, narr, i, store, false, key);
 }
 
@@ -555,6 +562,8 @@ function sentenceLoop(S, msg, narr, i, store, isUser, key) {
   const wTypes = new Set();
   for (const s of sentencesOf(narr)) {
     const hyp = HYP.test(s);
+    if(hyp || /(?:^|\s)(?:не стал|не стала|хотел|хотела|собирался|собиралась|wanted to|planned to)(?:\s|$)/iu.test(s)) continue;
+    if (rescueText(S,store,msg,s,isUser,key)) continue;
     // таблетки
     if (RX.pill.test(s)) {
       const c = actorOf(S, msg, s, isUser);
@@ -595,21 +604,21 @@ function sentenceLoop(S, msg, narr, i, store, isUser, key) {
     // выстрелы → патроны
     if (RX.shot.test(s) && !hyp && !negated(s, RX.shot)) {
       const c = actorOf(S, msg, s, isUser);
-      if (c) {
+      if (c && !c.down) {
         const m = s.match(/(?:^|[^\p{L}\p{N}])(\d+|дважды|трижды|два|три|двух|трёх|twice|thrice|two|three)(?:\s*(?:раз\p{L}*|выстрел\p{L}*|times|shots?)|(?![\p{L}\p{N}]))/iu);
         let cnt = 1;
         if (m) cnt = /^\d+$/.test(m[1]) ? +m[1] : /дважды|два|двух|twice|two/i.test(m[1]) ? 2 : 3;
         cnt = clamp(cnt, 1, 30);
         const prev = S.turn.shots[c.id] || 0;
-        if (cnt > prev) { takeItem(c, 'ammo', cnt - prev); S.turn.shots[c.id] = cnt; }
+        if (cnt > prev) { takeItem(c, /арбалет|crossbow|болт\p{L}*|bolt/iu.test(s) || (!c.inv.some(x=>FIRE.has(x.en)) && c.inv.some(x=>x.en==='crossbow')) ? 'bolt' : 'ammo', cnt - prev); S.turn.shots[c.id] = cnt; }
       }
     }
     // обморок / слабость / приход в сознание
     {
       const who = isUser ? actorOf(S, msg, s, true) : (namedWithYou(S, s)[0] || actorOf(S, msg, s, false));
-      if (who && COND.wake.test(s) && who.faint) who.faint = false;
+      if (who && !who.down && COND.wake.test(s) && who.faint) who.faint = false;
       for (const k of ['faint', 'weak']) {
-        if (!S.suggest || hyp || !who || who[k] || wTypes.has('c' + k) || !COND[k].test(s) || negated(s, COND[k])) continue;
+        if (hyp || !who || who[k] || wTypes.has('c' + k) || !COND[k].test(s) || negated(s, COND[k])) continue;
         if (k === 'weak' && /\b(?:не|без)\s+слаб/iu.test(s)) continue;
         wTypes.add('c' + k);
         const cc = who;
@@ -618,13 +627,11 @@ function sentenceLoop(S, msg, narr, i, store, isUser, key) {
           run: () => applyCond(S, cc, k) });
       }
     }
-    if (isUser) continue;
-
     // найдено / взято (нужно подтверждение)
     const take = RX.take.test(s) && !negated(s, RX.take), find = RX.find.test(s) && !negated(s, RX.find);
     if (take || find) {
       const items = detectItems(s);
-      if (S.suggest && items.length && !hyp && !POSS.test(s)) {
+      if (items.length && !hyp && !POSS.test(s)) {
         const alive = S.party.filter((c) => !c.dead);
         const named = namedWithYou(S, s);
         const a = named[0] || actorOf(S, msg, s, false);
@@ -636,8 +643,8 @@ function sentenceLoop(S, msg, narr, i, store, isUser, key) {
             if (take) {
               const c = pickTarget({ cands }, d); if (!c) return;
               const L = locObj(S);
-              for (const x of items) { takeItem(L, keyOf(x), x.qty); addItem(c, x, x.qty); }
-            } else { const L = locObj(S); for (const x of items) addItem(L, x, x.qty); }
+              for (const x of items) { const q=takeItem(L, keyOf(x), x.qty); if(q) addItem(c,x,q); else if(!S.turn.searched) addItem(c,x,x.qty); }
+            } else if(!S.turn.searched) { const L = locObj(S); for (const x of items) addItem(L, x, x.qty); }
           } };
         void named;
         propose(S, store, p);
@@ -648,7 +655,7 @@ function sentenceLoop(S, msg, narr, i, store, isUser, key) {
     if (RX.give.test(s)) {
       const named = namedIn(S, s).filter((c) => !c.dead);
       const items = detectItems(s);
-      if (S.suggest && !hyp && named.length >= 2 && items.length) {
+      if (!hyp && named.length >= 2 && items.length) {
         const [from, to] = named, x = items[0];
         if (from.inv.some((y) => keyOf(y) === keyOf(x) && y.qty > 0)) {
           propose(S, store, { id: `${key}:${n++}`, kind: 'give', idx: i, cands: [],
@@ -660,7 +667,7 @@ function sentenceLoop(S, msg, narr, i, store, isUser, key) {
     }
     // ранения (нужно подтверждение)
     for (const [type, re] of WOUNDS) {
-      if (!S.suggest || hyp || !re.test(s) || wTypes.has(type) || negated(s, re)) continue;
+      if (hyp || !re.test(s) || wTypes.has(type) || negated(s, re)) continue;
       if (type !== 'bite' && type !== 'scratch' && RX.zombie.test(s)) continue; // игрок бьёт зомби — не рана игрока
       const named = namedWithYou(S, s);
       const alive = S.party.filter((c) => !c.dead);
@@ -683,6 +690,7 @@ function sentenceLoop(S, msg, narr, i, store, isUser, key) {
 function applyWound(S, c, type, part, r1, r2) {
   const P = S.P;
   if (c.dead) return;
+  if(c.wounds.some(w=>w.type===type&&w.part===part&&!w.treated)) return;
   const T = { bite: [12, 18, true, 2], scratch: [3, 6, false, 1], cut: [8, 12, true, 1], gunshot: [20, 30, true, 2], fracture: [10, 15, false, 1] }[type];
   const dmg = Math.round((T[0] + (T[1] - T[0]) * r1) * P.dmg);
   c.hp = Math.max(0, c.hp - dmg);
@@ -695,7 +703,8 @@ function applyWound(S, c, type, part, r1, r2) {
     c.infLimb = part === 'arm' || part === 'leg' ? part : c.infLimb;
   }
   S.events.push(`${c.name}: −${dmg} HP (${WOUND_RU[type]})`);
-  if ((type === 'gunshot' && part === 'head') || c.hp <= 0) kill(S, c, type === 'bite' ? 'укус' : 'ранение');
+  if (type !== 'bite' && type !== 'scratch') c.delayed.push({w:c.wounds.length-1, at:S.time.abs, roll:r2, status:'pending'});
+  if ((type === 'gunshot' && part === 'head') || c.hp <= 0) kill(S, c, type === 'bite' ? 'укус' : 'ранение', type === 'gunshot' && part === 'head');
 }
 
 // ───────────────────────── воспроизведение ─────────────────────────
@@ -704,17 +713,19 @@ export function replay(chat, store, o = {}) {
   S.suggest = o.suggest !== false;
   const ops = (store.ops || []).map((op, idx) => ({ op, idx })).sort((a, b) => (a.op.at - b.op.at) || (a.idx - b.idx));
   let oi = 0;
-  const start = store.startAt || 0, end = o.upto == null ? chat.length : o.upto;
+  const start = 0, end = o.upto == null ? chat.length : o.upto;
   for (let i = start; i < end; i++) {
     while (oi < ops.length && ops[oi].op.at <= i) applyOp(S, ops[oi++].op, store);
     const msg = chat[i];
     if (!msg || msg.is_system) continue;
     const raw = String(msg.mes || '');
     const narr = stripInfo(stripBlocks(raw));
+    initialScan(S,msg,stripBlocks(raw),store,i===start,i); 
+    if(msg.is_user){const lm=raw.match(LOC_RE);if(lm)changeLoc(S,lm[1].replace(/[*_]/g,'').trim());}
     if (msg.is_user) userPhase(S, msg, narr, i, store);
     else botPhase(S, msg, raw, narr, i, store, o);
   }
-  while (oi < ops.length) applyOp(S, ops[oi++].op, store);
+  while (oi < ops.length && ops[oi].op.at <= end) applyOp(S, ops[oi++].op, store);
   // свежие неподтверждённые предложения — только из последних сообщений
   const lim = (o.upto == null ? chat.length : o.upto) - 3;
   S.pending = S.pending.filter((p) => p.idx >= lim);
@@ -724,12 +735,12 @@ export function replay(chat, store, o = {}) {
 
 // ───────────────────────── производные величины ─────────────────────────
 export function survival(S) {
-  const al = S.party.filter((c) => !c.dead);
+  const al = S.party.filter((c) => !c.dead && !c.down);
   if (!al.length) return 0;
   const hp = al.reduce((a, c) => a + c.hp, 0) / al.length;
   const inf = Math.max(...al.map((c) => c.inf));
   let v = 100 - (100 - hp) * 0.5 - inf * 0.3 - S.activity * 3.5 - S.stage * 8 + S.P.surv;
-  const armed = al.some((c) => c.inv.some((i) => i.cat === 'weapon' && i.en !== 'ammo' && i.qty > 0));
+  const armed = al.some(c => !c.down && armedChar(c));
   if (!armed) v -= 10;
   if (al.some((c) => c.lost.includes('leg'))) v -= 12;
   return clamp(Math.round(v), 0, 100);
@@ -737,6 +748,7 @@ export function survival(S) {
 export function flagsOf(S, c) {
   const f = [];
   if (c.dead) return ['dead'];
+  if (c.down) f.push('last chance');
   if (c.faint) f.push('unconscious');
   if (c.weak) f.push('weakened');
   if (c.hp < 30) f.push('critical');
@@ -747,7 +759,7 @@ export function flagsOf(S, c) {
   if (S.time.abs != null && S.time.abs < c.painUntil) f.push('painkillers');
   return f;
 }
-const FLAG_RU = { unconscious: 'без сознания', weakened: 'ослаблен', critical: 'критическое', bleeding: 'кровотечение', hungry: 'голод', starving: 'голод, еды нет', thirsty: 'жажда', dehydrated: 'обезвоживание', painkillers: 'под обезболивающим' };
+const FLAG_RU = { 'last chance': 'последний шанс', unconscious: 'без сознания', weakened: 'ослаблен', critical: 'критическое', bleeding: 'кровотечение', hungry: 'голод', starving: 'голод, еды нет', thirsty: 'жажда', dehydrated: 'обезвоживание', painkillers: 'под обезболивающим' };
 export function flagsRu(S, c) {
   return flagsOf(S, c).map((f) => (f.startsWith('lost:') ? 'потеряна: ' + f.slice(5).split('+').map((p) => PART_RU[p] || p).join(', ') : f === 'dead' ? 'мёртв (' + c.cause + ')' : FLAG_RU[f] || f));
 }
@@ -767,8 +779,9 @@ export function buildInject(S, store, o = {}) {
   L.push(`Noise: ${Math.round(S.noise)}/5; Zombies: ${STAGE_EN[S.stage]} (activity ${Math.round(S.activity)}/10); Survival odds ~${survival(S)}%`);
   const solo = S.party.length === 1;
   for (const c of S.party) {
-    if (c.dead) { L.push(`${c.name}: DEAD (${c.cause})${/заражение|обращение/.test(c.cause) ? ' — has turned' : ''}`); continue; }
+    if (c.dead) { L.push(`${c.name}: DEAD (${c.cause})${/обращение/.test(c.cause) ? ' — has turned' : ''}`); continue; }
     const t = [`HP ${Math.round(c.hp)}`];
+    if(c.down) t.push(`DOWN; cannot act; rescue window ${Math.max(0,c.down.minutes-(S.time.abs!=null&&c.down.at!=null?S.time.abs-c.down.at:0))} game min`);
     const st = infStage(c.inf);
     if (c.inf > 0 && !c.infStopped) t.push(`infection ${Math.round(c.inf)}% (${INF_EN[st]})`);
     if (c.infStopped) t.push('infection stopped (amputation)');
@@ -793,11 +806,13 @@ export function buildInject(S, store, o = {}) {
   const d = [];
   if (S.stage === 1) d.push('Zombies heard a sound and are drifting toward it; staying quiet or hiding may still help.');
   if (S.stage === 2) d.push('Zombies have located the group and are closing in; hiding works only with enough distance.');
-  if (S.stage === 3) d.push('PURSUIT: zombies are on the group. Hiding is impossible; only fleeing works (running adds noise).');
-  if (S.attack) d.push('This turn zombies reach the group and attack someone: narrate the contact and its consequence (injury or bite) clearly.');
-  if (S.escaped) d.push('The group just broke away from the pursuers; the zombies lost them for now.');
+  if (S.stage === 3 && !S.outcome) d.push('PURSUIT: zombies are on the group. Hiding is impossible; only fleeing works (running adds noise).');
+  if (S.attack && !S.outcome) d.push('This turn zombies reach the group and attack someone: narrate the contact and its consequence (injury or bite) clearly.');
+  if (S.escaped && !S.outcome) d.push('The group just broke away from the pursuers; the zombies lost them for now.');
   if (S.searchDanger) d.push('The search disturbed something: include a sign of danger (noise, movement), not yet an attack.');
-  if (S.searchNote) d.push(`Search note: ${S.searchNote}.`);
+  if (S.searchNote) d.push(`Search: ${S.searchNote}.`);
+  if(S.outcome) d.push(S.outcome);
+  if(S.effect) d.push(S.effect);
   if (d.length) L.push(d.join(' '));
   const rules = (store.rules || []).filter((r) => r.on && r.text.trim());
   if (rules.length) {
@@ -807,4 +822,96 @@ export function buildInject(S, store, o = {}) {
   }
   L.push('[/OUTBREAK]');
   return L.join('\n');
+}
+
+
+// v0.3 — deterministic local RP mechanics, no additional model calls.
+const FIRE = new Set(['pistol','shotgun','rifle']);
+function armedChar(c) { return c.inv.some(i=>i.qty>0 && i.cat==='weapon' && !['ammo','bolt'].includes(i.en) && (i.en!=='crossbow'||c.inv.some(a=>a.en==='bolt'&&a.qty>0)) && (!FIRE.has(i.en)||c.inv.some(a=>a.en==='ammo'&&a.qty>0))); }
+function actionText(t) { return sentencesOf(t).filter(s=>!HYP.test(s)&&!/(?:^|\s)(?:не стал|не стала|хотел|хотела|собирался|собиралась|wanted to|planned to)(?:\s|$)/iu.test(s)).join('\n'); }
+function rollLoot(S,store,key,L) {
+  const n=S.loc.name.toLowerCase(), table=/аптек|больниц|pharm|hospital/.test(n)?['bandage','antiseptic','painkillers','antibiotics','medkit']:/полиц|участок|военн|police|military/.test(n)?['ammo','ammo','pistol','bandage','rifle']:/магазин|market|shop|store/.test(n)?['canned food','water','crackers','juice','snack bar']:['water','canned food','bandage','knife','crackers'];
+  const base={low:.85,middle:.65,hard:.45}[S.diff], chance=base*Math.max(0,1-(L.searches-1)*.25);
+  const found=[];
+  if(R(store,'loot',key)<chance) { const count=R(store,'loot-count',key)<base/2?2:1; for(let j=0;j<count;j++){ const x=LEX.find(d=>d.en===table[Math.min(table.length-1,Math.floor(Math.pow(R(store,'loot-item',key+j),1.6)*table.length))]); const q=x.en==='ammo'?Math.max(1,Math.ceil(R(store,'loot-qty',key+j)*5)):1; addItem(L,x,q); found.push(`${x.en} x${q}`); } }
+  S.searchNote=found.length?`found only ${found.join(', ')}; loose until taken`:'nothing found; do not invent loot';
+  S.events.push(found.length?'Лут: '+found.join(', '):'Обыск: ничего');
+}
+function checkAction(S,store,key,c,text,ev) {
+  if(!c||c.dead||c.down) return false;
+  const flee=(ev.flee||ev.run)&&S.stage>=2, fight=/атак|ударил|замах|отбив|attack|strike|fight/iu.test(text)&& (S.stage>=2||RX.zombie.test(text)), risky=/попыта|пыта|attempt|tries|tried/iu.test(text)&&S.stage>=2;
+  if(!flee&&!fight&&!risky) return false;
+  const base={low:.90,middle:.70,hard:.50}[S.diff];
+  const p=clamp(base-(100-c.hp)*.003-S.activity*.02-(c.wounds.some(w=>w.part===(flee?'leg':'arm')&&!w.treated)?.12:0)+(fight&&armedChar(c)?.12:0),.05,.95);
+  const v=R(store,'action',key), result=v<p*.12?'critical success':v<p*.62?'success':v<p?'partial success':v<p+(1-p)*.75?'failure':'critical failure';
+  S.outcome=`${c.name}: ${flee?'escape':fight?'fight':'risky action'} — ${result}. Narrate this outcome, not the player's choices.`;
+  S.events.push(`${c.name}: ${result}`);
+  if(flee&&v<p){S.stage=Math.min(S.stage,1);S.escaped=true;S.quiet=0;}
+  if(result==='partial success'||result==='critical failure') { const dmg=Math.round((result==='partial success'?5:15)*S.P.dmg); c.hp=Math.max(0,c.hp-dmg); S.outcome+=` HP -${dmg}.`; if(!c.hp)kill(S,c,'травмы'); }
+  if(v>=p&&flee)S.attack=true;
+  return true;
+}
+function delayedTick(S,c,store,trigger,key) {
+  if(c.dead||c.down)return;
+  for(const d of c.delayed){if(d.status!=='pending')continue;const w=c.wounds[d.w];if(!w){d.status='closed';continue;}
+    if(w.treated|| (c.antiUntil>0&&S.time.abs!=null&&c.antiUntil>S.time.abs)){d.status='prevented';continue;}
+    if(d.at==null&&S.time.abs!=null)d.at=S.time.abs;
+    const hours={low:8,middle:4,hard:2}[S.diff];
+    if(!(trigger==='load'&&w.part==='leg')&&!(trigger==='time'&&d.at!=null&&S.time.abs-d.at>=hours*60))continue;
+    d.status='closed';if(d.roll>={low:.2,middle:.45,hard:.75}[S.diff])continue;
+    const dmg={low:3,middle:8,hard:15}[S.diff];w.sev=Math.min(2,w.sev+1);c.hp=Math.max(0,c.hp-dmg);S.effect=`${c.name}: ${w.part||'body'} injury worsened; HP -${dmg}.`;S.events.push(S.effect);if(!c.hp)kill(S,c,'травмы');
+  }
+}
+function rescueText(S,store,msg,s,isUser,key){
+  if(!/стабилизировал|оказал\p{L}* (?:первую )?помощь|перевязал|забинтовал|stabilized|bandaged/iu.test(s))return false;
+  const target=namedIn(S,s).find(c=>c.down); if(!target)return false;
+  const helper=actorOf(S,msg,s,isUser); const other=helper&&helper!==target?helper:namedIn(S,s).find(c=>c!==target&&!c.dead&&!c.down);if(!other||other.down||other.dead)return false;
+  const item=other.inv.find(x=>['medkit','bandage','tourniquet'].includes(x.en)&&x.qty>0);if(!item)return false;
+  const id='rescue:'+target.id;if(S.turn.done.has(id))return true;S.turn.done.add(id);takeItem(other,item.en,1);
+  const chance=Math.max(.05,{low:.85,middle:.6,hard:.35}[S.diff]-target.rescues*.15);target.rescues++;
+  if(R(store,'rescue',key+target.id)<chance){target.down=null;target.hp=5;target.faint=true;target.wounds.forEach(w=>{w.bleeding=false;w.treated=true;});S.effect=`${target.name}: stabilized, HP 5, still incapacitated.`;}else S.effect=`${target.name}: stabilization failed; rescue window remains.`;
+  S.events.push(S.effect);return true;
+}
+// Recognize current descriptions, not only verbs describing a new injury.
+const STATE_WOUNDS = [
+ ['bite', /(?:укус\p{L}*|bite marks?|bite wound|bitten)/iu],
+ ['gunshot', /(?:пулев\p{L}* ран\p{L}*|огнестрельн\p{L}* ран\p{L}*|gunshot wound|bullet wound)/iu],
+ ['fracture', /(?:перелом\p{L}*|сломан\p{L}* (?:рук|ног)\p{L}*|broken (?:leg|arm)|fracture)/iu],
+ ['cut', /(?:порез\p{L}*|резан\p{L}* ран\p{L}*|laceration|deep cut)/iu],
+ ['scratch', /(?:царапин\p{L}*|scratch marks?)/iu],
+ ['injury', /(?:^|[^\p{L}])(?:ранен\p{L}*|ран(?:а|ы|у|е|ой|ами|ах)|кровоточ\p{L}*|wounded|injured|injury|wounds?|bleeding)(?![\p{L}])/iu]
+];
+const STATE_POSS = /(?:в руках|в руке|держ\p{L}*|сжим\p{L}*|вооруж[её]н\p{L}*|при н[её]м|при ней|у (?:него|неё|нее|меня|тебя)|имеет|нес[её]т|с собой|за спиной|на спине|на плече|на коленях|с арбалетом|holding|holds?|armed with|has|have|carrying|equipped with|in (?:his|her|your|my) hands?)/iu;
+function initialScan(S,msg,raw,store,first=true,i=0){
+ let prior=null;
+ for(const line of sentencesOf(raw)){
+  if(HYP.test(line)||/^(?:[—–«"])/u.test(line)||/(?:не был|не была|не ранен|не ранена|без ран|нет ран|нет арбалета|not injured|not wounded|no wounds|wanted to|хотел|собирался)/iu.test(line))continue;
+  const named=namedIn(S,line), user=S.party.find(c=>c.isUser);
+  const self=/(?:^|[^\p{L}])(?:я|меня|мне|мой|моя|мою|моей|my|I|me)(?![\p{L}])/iu.test(line);
+  const c=named.length===1?named[0]:named.length>1?null:(!msg.is_user&&YOU_RE.test(line)?user:msg.is_user&&self?user:prior||actorOf(S,msg,line,!!msg.is_user));
+  if(!c||c.dead)continue; prior=c;
+  const hp=line.match(/(?:HP|здоровье)\s*[:=]?\s*(\d{1,3})/iu);
+  const inf=line.match(/(?:infection|заражение)\s*[:=]?\s*(\d{1,3})\s*%/iu);
+  const invLabel=/инвентарь\s*:|inventory\s*:|снаряжение\s*:|equipment\s*:/iu.test(line);
+  if(first&&inf)c.inf=clamp(+inf[1],0,100);
+  if((POSS.test(line)||STATE_POSS.test(line)||invLabel)&&!RX.give.test(line)&&!RX.find.test(line)&&!RX.take.test(line)&&!/(?:потерял|бросил|выронил|оставил|lost|dropped|without|не держит)/iu.test(line)){
+   for(const x of detectItems(line))if(!c.inv.some(y=>keyOf(y)===keyOf(x)))addItem(c,x,x.qty);
+  }
+  // Avoid treating active attack verbs as static descriptions; the normal event parser handles them.
+  const wound=STATE_WOUNDS.find(([,re])=>re.test(line)&&!negated(line,re));
+  if(wound&&!WOUNDS.some(([,re])=>re.test(line))&&!/(?:зажил\p{L}*|исцел\p{L}*|healed|лечит|осмотрел|лечил|лечила|treats|examined)/iu.test(line)){
+   const type=wound[0], part=(PARTS.find(([,r])=>r.test(line))||[null])[0];
+   if(!c.wounds.some(w=>(w.type===type||type==='injury'||w.type==='injury')&&(!part||!w.part||w.part===part))){
+    const r1=R(store,'state-wound',`${i}:${c.id}:${type}:${part}`),r2=R(store,'state-wound2',`${i}:${c.id}:${type}:${part}`);
+    if(type==='injury'){
+     const severe=/тяж[её]л|серь[её]з|глубок|severe|serious|deep/iu.test(line), bleeding=/кровоточ|кровь|bleeding/iu.test(line);
+     const dmg=Math.round((severe?22:10)*S.P.dmg);c.hp=Math.max(0,c.hp-dmg);
+     c.wounds.push({type,part,bleeding,sev:severe?2:1,treated:false});c.delayed.push({w:c.wounds.length-1,at:S.time.abs,roll:r2,status:'pending'});
+     if(!c.hp)kill(S,c,'ранение');
+    }else applyWound(S,c,type,part,r1,r2);
+   }
+  }
+  if(first&&hp)c.hp=clamp(+hp[1],0,100);
+  if(c.inf>=100)kill(S,c,'заражение — обращение',true);else if(c.hp===0)kill(S,c,'травмы');
+ }
 }
