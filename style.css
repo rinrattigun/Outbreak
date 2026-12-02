@@ -185,3 +185,6 @@
 .ob-half .ob-cat { padding: 5px 4px; font-size: 11px; letter-spacing: 0; gap: 4px; }
 .ob-half .ob-cat::before { display: none; }
 .ob-half .ob-cat span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Защита от плавающей кнопки старой версии. */
+#ob-fab { display: none !important; }

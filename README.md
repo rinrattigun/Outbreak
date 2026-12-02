@@ -28,3 +28,7 @@
 
 ### v0.3.1
 Automatic chat initialization and full-history replay; current injury and possession descriptions; crossbow and bolts. Local heuristic recognition, no extra API calls. Existing manual operations retained.
+
+
+### 0.3.2
+Удалена плавающая кнопка на мобильных устройствах. Панель доступна через меню расширений (волшебную палочку).

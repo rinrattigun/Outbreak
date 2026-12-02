@@ -114,7 +114,7 @@ function applyLayout() {
   const m = isMobile(), p = $('#ob-panel'), t = $('#ob-toasts');
   if (p) { p.classList.toggle('ob-mobile', m); if (m) for (const k of ['left', 'top', 'right', 'bottom', 'width', 'height']) p.style[k] = ''; else { const g = G(); if (g.pos) { p.style.left = g.pos.x + 'px'; p.style.top = g.pos.y + 'px'; p.style.right = 'auto'; p.style.bottom = 'auto'; } } }
   if (t) t.classList.toggle('ob-mobile', m);
-  const f = $('#ob-fab'); if (f) f.hidden = !(m && G().enabled !== false ? !G().panelOpen : (m && !G().enabled));
+  $('#ob-fab')?.remove(); // Панель открывается только через меню расширений.
 }
 function showPanel(on) { const p = $('#ob-panel'); if (p) p.classList.toggle('ob-open', !!on); }
 function togglePanel(force) {
@@ -365,9 +365,6 @@ function buildPanel() {
     <div class="ob-body" id="ob-body"></div><div class="ob-modal" id="ob-modal" hidden></div>
     <datalist id="ob-lex">${QUICK_ITEMS.map((q) => `<option value="${h(q.name)}">`).join('')}</datalist>`;
   document.body.appendChild(p);
-  const fab = document.createElement('button'); fab.id = 'ob-fab'; fab.type = 'button'; fab.hidden = true; fab.title = 'Outbreak'; fab.textContent = '☣';
-  fab.addEventListener('click', () => { if (!G().enabled) setEnabled(true); togglePanel(true); });
-  document.body.appendChild(fab);
   const t = document.createElement('div'); t.id = 'ob-toasts'; document.body.appendChild(t); applyLayout();
   p.addEventListener('click', onClick); t.addEventListener('click', onClick);
   p.addEventListener('change', onChange);
